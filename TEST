@@ -1,0 +1,2181 @@
+-- Spartan UI (Enhanced Aimbot + Spectate Feature + Player List + Fly + Speed + Inf Jump)
+-- Improved version with game detection, username features, and enhanced ESP
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local Mouse = LocalPlayer:GetMouse()
+
+-- Game Detection
+local GameInfo = {
+    Name = game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId).Name or "Unknown Game",
+    PlaceId = game.PlaceId,
+    Username = LocalPlayer.Name,
+    DisplayName = LocalPlayer.DisplayName
+}
+
+-- Check drawing availability
+if not Drawing then
+    warn("Drawing API not available in this environment. Spartan UI (Drawing version) requires Drawing.new.")
+    return
+end
+
+-- Configuration
+local Config = {
+    DrawBox = true,
+    DrawName = true,
+    DrawTracer = true,
+    DrawHealth = true,
+    DrawDistance = true,
+    DrawSkeleton = true,
+    DrawWeapon = true,
+    DrawChams = false,
+    TeamCheckESP = true,
+    TracerMode = "Bottom",
+    ESPColor = Color3.fromRGB(0,255,0),
+    EnemyColor = Color3.fromRGB(255, 50, 50),
+    TeamColor = Color3.fromRGB(50, 150, 255),
+    UIVisible = true,
+    
+    -- NEW: Enhanced ESP Settings
+    DrawFOV = true,
+    DrawCrosshair = true,
+    DrawInfo = true,
+    DrawBox3D = false,
+    MaxDistance = 1000,
+    
+    -- Aimbot Settings
+    Aimbot = {
+        Enabled = false,
+        Keybind = "Q",
+        Mode = "Toggle",
+        AimPart = "Head",
+        Smoothness = 0.0, -- Set to 0 for instant lock
+        FOV = 80,
+        TeamCheck = true,
+        VisibleCheck = true,
+        ShowFOV = false,
+        FOVColor = Color3.fromRGB(255,255,255),
+        StickyAim = true,
+        CamLock = false,
+        Prediction = 0.1,
+        FOVAtMouse = true,
+        Deadzone = 0, -- NEW: Prevent any movement when locked
+        LockMode = "Instant" -- NEW: Instant lock mode
+    },
+    
+    -- Spectate Settings
+    Spectate = {
+        Enabled = false,
+        Target = nil,
+        Keybind = "V"
+    },
+    
+    -- Fly Settings
+    Fly = {
+        Enabled = false,
+        Speed = 50,
+        Keybind = "F"
+    },
+    
+    -- Speed Settings
+    Speed = {
+        Enabled = false,
+        Speed = 50,
+        Keybind = "X"
+    },
+    
+    -- Infinite Jump Settings
+    InfJump = {
+        Enabled = false,
+        Keybind = "Z"
+    },
+
+    -- NEW: Hitbox Expander Settings
+    HitboxExpander = {
+        Enabled = false,
+        Size = 2, -- Multiplier for hitbox size
+        Parts = {"Head", "HumanoidRootPart", "UpperTorso", "LowerTorso"},
+        Transparency = 0.7,
+        Color = Color3.fromRGB(255, 0, 0)
+    }
+}
+
+-- Aimbot Variables
+local AimbotActive = false
+local AimbotHolding = false
+local CurrentTarget = nil
+local StickyTarget = nil
+local FOVCircle = nil
+local OriginalCameraSubject = nil
+local Crosshair = nil
+
+-- NEW: Enhanced ESP Variables
+local FOVDisplay = nil
+local InfoDisplay = nil
+local Box3DLines = {}
+
+-- NEW: Hitbox Expander Variables
+local HitboxParts = {}
+local OriginalSizes = {}
+
+-- Fly Variables
+local FlyActive = false
+local FlyBodyVelocity = nil
+local FlyBodyGyro = nil
+
+-- Speed Variables
+local SpeedActive = false
+local OriginalWalkSpeed = 16
+
+-- Infinite Jump Variables
+local InfJumpActive = false
+local JumpConnection = nil
+
+-- Chams storage
+local ChamsInstances = {}
+
+-- Theme
+local THEME = {
+    BG = Color3.fromRGB(20,20,20),
+    ACCENT = Color3.fromRGB(0,200,255),
+    TEXT = Color3.fromRGB(255,255,255),
+    SECOND = Color3.fromRGB(40,40,40),
+    ESP_COLOR = Color3.fromRGB(0,255,0)
+}
+
+-- Utility: safe Drawing factory
+local function createDrawing(kind, props)
+    local ok, obj = pcall(function() return Drawing.new(kind) end)
+    if not ok or not obj then
+        return nil
+    end
+    if props then
+        for k,v in pairs(props) do
+            pcall(function() obj[k] = v end)
+        end
+    end
+    return obj
+end
+
+-- Player containers
+local ESPContainers = {}
+
+-- NEW: Hitbox Expander Functions
+local function createHitboxPart(originalPart)
+    if not originalPart or not originalPart:IsA("BasePart") then return nil end
+    
+    local hitbox = Instance.new("Part")
+    hitbox.Name = "HitboxExpander"
+    hitbox.Anchored = true
+    hitbox.CanCollide = false
+    hitbox.Material = Enum.Material.ForceField
+    hitbox.Color = Config.HitboxExpander.Color
+    hitbox.Transparency = Config.HitboxExpander.Transparency
+    hitbox.Size = originalPart.Size * Config.HitboxExpander.Size
+    hitbox.CFrame = originalPart.CFrame
+    
+    local weld = Instance.new("Weld")
+    weld.Part0 = originalPart
+    weld.Part1 = hitbox
+    weld.C0 = CFrame.new()
+    weld.C1 = CFrame.new()
+    weld.Parent = hitbox
+    
+    hitbox.Parent = originalPart
+    
+    return hitbox
+end
+
+local function enableHitboxExpander()
+    if not Config.HitboxExpander.Enabled then return end
+    
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character then
+            local character = player.Character
+            
+            -- Team check
+            if Config.TeamCheckESP and player.Team and LocalPlayer.Team then
+                if player.Team == LocalPlayer.Team then
+                    continue
+                end
+            end
+            
+            for _, partName in pairs(Config.HitboxExpander.Parts) do
+                local part = character:FindFirstChild(partName)
+                if part and part:IsA("BasePart") then
+                    if not HitboxParts[player] then
+                        HitboxParts[player] = {}
+                    end
+                    
+                    if not HitboxParts[player][partName] then
+                        local hitbox = createHitboxPart(part)
+                        if hitbox then
+                            HitboxParts[player][partName] = hitbox
+                            OriginalSizes[part] = part.Size
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function disableHitboxExpander()
+    for player, parts in pairs(HitboxParts) do
+        for partName, hitbox in pairs(parts) do
+            if hitbox and hitbox.Parent then
+                hitbox:Destroy()
+            end
+        end
+    end
+    HitboxParts = {}
+    OriginalSizes = {}
+end
+
+local function updateHitboxExpander()
+    if not Config.HitboxExpander.Enabled then
+        disableHitboxExpander()
+        return
+    end
+    
+    for player, parts in pairs(HitboxParts) do
+        if not player or not player.Character or not player.Character.Parent then
+            for partName, hitbox in pairs(parts) do
+                if hitbox then
+                    hitbox:Destroy()
+                end
+            end
+            HitboxParts[player] = nil
+            continue
+        end
+        
+        for partName, hitbox in pairs(parts) do
+            local originalPart = player.Character:FindFirstChild(partName)
+            if originalPart and hitbox and hitbox.Parent then
+                -- Update hitbox size and position
+                hitbox.Size = originalPart.Size * Config.HitboxExpander.Size
+                hitbox.CFrame = originalPart.CFrame
+                hitbox.Color = Config.HitboxExpander.Color
+                hitbox.Transparency = Config.HitboxExpander.Transparency
+            else
+                if hitbox then
+                    hitbox:Destroy()
+                end
+                parts[partName] = nil
+            end
+        end
+    end
+    
+    -- Create new hitboxes for players that don't have them
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character and not HitboxParts[player] then
+            local character = player.Character
+            
+            -- Team check
+            if Config.TeamCheckESP and player.Team and LocalPlayer.Team then
+                if player.Team == LocalPlayer.Team then
+                    continue
+                end
+            end
+            
+            HitboxParts[player] = {}
+            for _, partName in pairs(Config.HitboxExpander.Parts) do
+                local part = character:FindFirstChild(partName)
+                if part and part:IsA("BasePart") then
+                    local hitbox = createHitboxPart(part)
+                    if hitbox then
+                        HitboxParts[player][partName] = hitbox
+                        OriginalSizes[part] = part.Size
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function toggleHitboxExpander()
+    if Config.HitboxExpander.Enabled then
+        enableHitboxExpander()
+        print("Hitbox Expander enabled - Size: " .. Config.HitboxExpander.Size .. "x")
+    else
+        disableHitboxExpander()
+        print("Hitbox Expander disabled")
+    end
+end
+
+-- NEW: Create enhanced ESP elements
+local function createEnhancedESP()
+    -- Crosshair
+    if Config.DrawCrosshair and not Crosshair then
+        Crosshair = {
+            horizontal = createDrawing("Line", {Color = Color3.new(1,1,1), Thickness = 1, Visible = true}),
+            vertical = createDrawing("Line", {Color = Color3.new(1,1,1), Thickness = 1, Visible = true})
+        }
+    end
+    
+    -- FOV Display
+    if Config.DrawFOV and not FOVDisplay then
+        FOVDisplay = createDrawing("Text", {Text = "", Size = 14, Color = THEME.TEXT, Outline = true, Visible = true})
+    end
+    
+    -- Info Display
+    if Config.DrawInfo and not InfoDisplay then
+        InfoDisplay = createDrawing("Text", {Text = "", Size = 12, Color = THEME.TEXT, Outline = true, Visible = true})
+    end
+    
+    -- 3D Box lines
+    if Config.DrawBox3D then
+        for i = 1, 12 do
+            Box3DLines[i] = createDrawing("Line", {Color = Config.ESPColor, Thickness = 1, Visible = false})
+        end
+    end
+end
+
+-- Helper: create container for player
+local function createContainerForPlayer(plr)
+    if ESPContainers[plr] then return ESPContainers[plr] end
+    local container = {}
+
+    -- Box comprised of 4 lines
+    container.boxLines = {
+        createDrawing("Line", {Color = Config.ESPColor, Thickness = 2, Visible = false}),
+        createDrawing("Line", {Color = Config.ESPColor, Thickness = 2, Visible = false}),
+        createDrawing("Line", {Color = Config.ESPColor, Thickness = 2, Visible = false}),
+        createDrawing("Line", {Color = Config.ESPColor, Thickness = 2, Visible = false})
+    }
+
+    -- Name and distance
+    container.name = createDrawing("Text", {Text = plr.Name, Size = 16, Color = THEME.TEXT, Outline = true, Center = true, Visible = false})
+    container.distance = createDrawing("Text", {Text = "", Size = 14, Color = THEME.TEXT, Outline = true, Center = true, Visible = false})
+
+    -- Tracer
+    container.tracer = createDrawing("Line", {Color = Config.ESPColor, Thickness = 1.5, Visible = false})
+
+    -- Health bar
+    container.health = createDrawing("Square", {Color = Color3.new(0,1,0), Filled = true, Size = 6, Visible = false})
+
+    -- Skeleton lines
+    container.skeletonLines = {}
+    for i = 1, 20 do
+        local l = createDrawing("Line", {Color = Config.ESPColor, Thickness = 1.5, Visible = false})
+        table.insert(container.skeletonLines, l)
+    end
+
+    -- Weapon ESP text
+    container.weapon = createDrawing("Text", {Text = "", Size = 14, Color = THEME.TEXT, Outline = true, Center = true, Visible = false})
+
+    -- marker for selected/highlight if necessary
+    container.marker = createDrawing("Circle", {Radius = 5, Color = Color3.fromRGB(255,0,0), Filled = false, Visible = false, Thickness = 1.5})
+
+    -- NEW: Additional info text
+    container.info = createDrawing("Text", {Text = "", Size = 12, Color = THEME.TEXT, Outline = true, Center = true, Visible = false})
+
+    container.alive = true
+    ESPContainers[plr] = container
+    return container
+end
+
+-- Cleanup container
+local function cleanupContainer(plr)
+    local c = ESPContainers[plr]
+    if not c then return end
+    local function safeDestroy(obj)
+        if not obj then return end
+        pcall(function() obj.Visible = false; obj:Remove() end)
+    end
+    for _,ln in ipairs(c.boxLines or {}) do safeDestroy(ln) end
+    safeDestroy(c.name)
+    safeDestroy(c.distance)
+    safeDestroy(c.tracer)
+    safeDestroy(c.health)
+    for _,ln in ipairs(c.skeletonLines or {}) do safeDestroy(ln) end
+    safeDestroy(c.weapon)
+    safeDestroy(c.marker)
+    safeDestroy(c.info)
+    ESPContainers[plr] = nil
+    
+    -- Cleanup chams
+    if ChamsInstances[plr] then
+        for _, part in pairs(ChamsInstances[plr]) do
+            if part and part.Parent then
+                part:Destroy()
+            end
+        end
+        ChamsInstances[plr] = nil
+    end
+    
+    -- Cleanup hitbox expander
+    if HitboxParts[plr] then
+        for partName, hitbox in pairs(HitboxParts[plr]) do
+            if hitbox and hitbox.Parent then
+                hitbox:Destroy()
+            end
+        end
+        HitboxParts[plr] = nil
+    end
+end
+
+-- Get player weapon
+local function getPlayerWeapon(character)
+    if not character then return "None" end
+    
+    -- Check humanoid tool first (most common)
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        local tool = humanoid:FindFirstChildOfClass("Tool")
+        if tool then
+            return tool.Name
+        end
+    end
+    
+    -- Check for obvious weapon parts
+    local weaponNames = {"Handle", "Weapon", "Gun", "Sword", "Tool", "Blade"}
+    for _, name in ipairs(weaponNames) do
+        local part = character:FindFirstChild(name)
+        if part then
+            return name
+        end
+    end
+    
+    return "None"
+end
+
+-- Improved chams that work from all sides
+local function createChams(character, isEnemy)
+    if not character or not Config.DrawChams then return end
+    
+    local chams = {}
+    
+    -- Use Highlight objects for better performance and visibility
+    for _, part in pairs(character:GetChildren()) do
+        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+            local highlight = Instance.new("Highlight")
+            highlight.Adornee = part
+            highlight.FillColor = isEnemy and Config.EnemyColor or Config.TeamColor
+            highlight.FillTransparency = 0.7
+            highlight.OutlineColor = Color3.new(0, 0, 0)
+            highlight.OutlineTransparency = 0
+            highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            highlight.Parent = part
+            
+            table.insert(chams, highlight)
+        end
+    end
+    
+    return chams
+end
+
+-- Utility: get character main parts safe
+local function getCharacterParts(character)
+    if not character then return end
+    local parts = {}
+    -- Common R6/R15 parts we'll try to fetch
+    local names = {
+        "Head","HumanoidRootPart","UpperTorso","LowerTorso",
+        "LeftUpperArm","LeftLowerArm","LeftHand",
+        "RightUpperArm","RightLowerArm","RightHand",
+        "LeftUpperLeg","LeftLowerLeg","LeftFoot",
+        "RightUpperLeg","RightLowerLeg","RightFoot"
+    }
+    for _,n in ipairs(names) do
+        local p = character:FindFirstChild(n)
+        if p and p:IsA("BasePart") then
+            parts[n] = p
+        end
+    end
+    return parts
+end
+
+-- Project world point to screen Vector2 and onScreen boolean
+local function worldToScreenVector2(worldPos)
+    local vec3, onScreen = Camera:WorldToViewportPoint(worldPos)
+    return Vector2.new(vec3.X, vec3.Y), (onScreen and vec3.Z > 0)
+end
+
+-- Calculate bounding box using multiple points
+local function characterScreenBounds(character)
+    local hrp = character and character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return nil end
+
+    local heightEstimate = 4
+    local halfWidth = 1.2
+
+    local cf = hrp.CFrame
+    local offsets = {
+        Vector3.new(-halfWidth, heightEstimate/2, -halfWidth),
+        Vector3.new( halfWidth, heightEstimate/2, -halfWidth),
+        Vector3.new( halfWidth, heightEstimate/2,  halfWidth),
+        Vector3.new(-halfWidth, heightEstimate/2,  halfWidth),
+        Vector3.new(-halfWidth, -heightEstimate/2, -halfWidth),
+        Vector3.new( halfWidth, -heightEstimate/2, -halfWidth),
+        Vector3.new( halfWidth, -heightEstimate/2,  halfWidth),
+        Vector3.new(-halfWidth, -heightEstimate/2,  halfWidth),
+    }
+
+    local minX, minY = math.huge, math.huge
+    local maxX, maxY = -math.huge, -math.huge
+    local anyOnScreen = false
+
+    for _,off in ipairs(offsets) do
+        local world = (cf * CFrame.new(off)).p
+        local screenPos, onScreen = worldToScreenVector2(world)
+        if onScreen then anyOnScreen = true end
+        if screenPos.X < minX then minX = screenPos.X end
+        if screenPos.Y < minY then minY = screenPos.Y end
+        if screenPos.X > maxX then maxX = screenPos.X end
+        if screenPos.Y > maxY then maxY = screenPos.Y end
+    end
+
+    if not anyOnScreen then return nil end
+
+    return {
+        min = Vector2.new(minX, minY),
+        max = Vector2.new(maxX, maxY),
+        center = Vector2.new((minX+maxX)/2, (minY+maxY)/2),
+        width = math.max(1, maxX - minX),
+        height = math.max(1, maxY - minY)
+    }
+end
+
+-- NEW: 3D Box calculation
+local function calculate3DBox(character)
+    local hrp = character and character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return nil end
+    
+    local size = Vector3.new(3, 5, 3)
+    local corners = {
+        Vector3.new(-size.X/2, -size.Y/2, -size.Z/2),
+        Vector3.new(size.X/2, -size.Y/2, -size.Z/2),
+        Vector3.new(size.X/2, -size.Y/2, size.Z/2),
+        Vector3.new(-size.X/2, -size.Y/2, size.Z/2),
+        Vector3.new(-size.X/2, size.Y/2, -size.Z/2),
+        Vector3.new(size.X/2, size.Y/2, -size.Z/2),
+        Vector3.new(size.X/2, size.Y/2, size.Z/2),
+        Vector3.new(-size.X/2, size.Y/2, size.Z/2)
+    }
+    
+    local screenCorners = {}
+    for i, corner in ipairs(corners) do
+        local worldPos = (hrp.CFrame * CFrame.new(corner)).p
+        local screenPos, onScreen = worldToScreenVector2(worldPos)
+        if not onScreen then return nil end
+        screenCorners[i] = screenPos
+    end
+    
+    return screenCorners
+end
+
+-- Tracer origin based on mode
+local function tracerOrigin(mode)
+    local vs = Camera.ViewportSize
+    if mode == "Bottom" then
+        return Vector2.new(vs.X/2, vs.Y)
+    elseif mode == "Top" then
+        return Vector2.new(vs.X/2, 0)
+    elseif mode == "Center" then
+        return Vector2.new(vs.X/2, vs.Y/2)
+    elseif mode == "Mouse" then
+        return Vector2.new(Mouse.X, Mouse.Y)
+    else
+        return Vector2.new(vs.X/2, vs.Y)
+    end
+end
+
+-- Skeleton connections map
+local SkeletonPairs = {
+    {"Head","UpperTorso"}, {"UpperTorso","LowerTorso"},
+    {"UpperTorso","LeftUpperArm"}, {"LeftUpperArm","LeftLowerArm"}, {"LeftLowerArm","LeftHand"},
+    {"UpperTorso","RightUpperArm"}, {"RightUpperArm","RightLowerArm"}, {"RightLowerArm","RightHand"},
+    {"LowerTorso","LeftUpperLeg"}, {"LeftUpperLeg","LeftLowerLeg"}, {"LeftLowerLeg","LeftFoot"},
+    {"LowerTorso","RightUpperLeg"}, {"RightUpperLeg","RightLowerLeg"}, {"RightLowerLeg","RightFoot"},
+    {"HumanoidRootPart","UpperTorso"}, {"HumanoidRootPart","LowerTorso"}
+}
+
+-- NEW: Update enhanced ESP elements
+local function updateEnhancedESP()
+    -- Update crosshair
+    if Crosshair then
+        local center = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+        Crosshair.horizontal.From = Vector2.new(center.X - 10, center.Y)
+        Crosshair.horizontal.To = Vector2.new(center.X + 10, center.Y)
+        Crosshair.vertical.From = Vector2.new(center.X, center.Y - 10)
+        Crosshair.vertical.To = Vector2.new(center.X, center.Y + 10)
+        Crosshair.horizontal.Visible = Config.DrawCrosshair
+        Crosshair.vertical.Visible = Config.DrawCrosshair
+    end
+    
+    -- Update FOV display
+    if FOVDisplay then
+        FOVDisplay.Text = string.format("FOV: %d", Config.Aimbot.FOV)
+        FOVDisplay.Position = Vector2.new(10, 60)
+        FOVDisplay.Visible = Config.DrawFOV
+    end
+    
+    -- Update info display
+    if InfoDisplay then
+        local targetText = CurrentTarget and CurrentTarget.Name or "None"
+        local gameText = GameInfo.Name
+        local playerCount = #Players:GetPlayers()
+        InfoDisplay.Text = string.format("Game: %s\nTarget: %s\nPlayers: %d", 
+            gameText, targetText, playerCount)
+        InfoDisplay.Position = Vector2.new(10, 80)
+        InfoDisplay.Visible = Config.DrawInfo
+    end
+end
+
+-- Update container drawings for one player
+local function updateContainer(plr, deltaTime)
+    local c = ESPContainers[plr]
+    if not c then return end
+
+    local char = plr.Character
+    if not char or not char.PrimaryPart then
+        -- hide things
+        for _,ln in ipairs(c.boxLines) do if ln then ln.Visible = false end end
+        if c.name then c.name.Visible = false end
+        if c.distance then c.distance.Visible = false end
+        if c.tracer then c.tracer.Visible = false end
+        if c.health then c.health.Visible = false end
+        for _,ln in ipairs(c.skeletonLines) do if ln then ln.Visible = false end end
+        if c.weapon then c.weapon.Visible = false end
+        if c.marker then c.marker.Visible = false end
+        if c.info then c.info.Visible = false end
+        return
+    end
+
+    -- Distance check
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        local distance = (hrp.Position - Camera.CFrame.Position).Magnitude
+        if distance > Config.MaxDistance then
+            for _,ln in ipairs(c.boxLines) do if ln then ln.Visible = false end end
+            if c.name then c.name.Visible = false end
+            if c.distance then c.distance.Visible = false end
+            if c.tracer then c.tracer.Visible = false end
+            if c.health then c.health.Visible = false end
+            for _,ln in ipairs(c.skeletonLines) do if ln then ln.Visible = false end end
+            if c.weapon then c.weapon.Visible = false end
+            if c.marker then c.marker.Visible = false end
+            if c.info then c.info.Visible = false end
+            return
+        end
+    end
+
+    -- Team check for ESP
+    local isEnemy = true
+    if Config.TeamCheckESP and plr.Team and LocalPlayer.Team then
+        isEnemy = plr.Team ~= LocalPlayer.Team
+    end
+    
+    -- Skip drawing if team check is enabled and player is teammate
+    if Config.TeamCheckESP and not isEnemy then
+        for _,ln in ipairs(c.boxLines) do if ln then ln.Visible = false end end
+        if c.name then c.name.Visible = false end
+        if c.distance then c.distance.Visible = false end
+        if c.tracer then c.tracer.Visible = false end
+        if c.health then c.health.Visible = false end
+        for _,ln in ipairs(c.skeletonLines) do if ln then ln.Visible = false end end
+        if c.weapon then c.weapon.Visible = false end
+        if c.marker then c.marker.Visible = false end
+        if c.info then c.info.Visible = false end
+        return
+    end
+
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local hrp = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+    if not hrp then return end
+
+    local bounds = characterScreenBounds(char)
+    if not bounds then
+        -- off-screen: hide visuals
+        for _,ln in ipairs(c.boxLines) do if ln then ln.Visible = false end end
+        if c.name then c.name.Visible = false end
+        if c.distance then c.distance.Visible = false end
+        if c.tracer then c.tracer.Visible = false end
+        if c.health then c.health.Visible = false end
+        for _,ln in ipairs(c.skeletonLines) do if ln then ln.Visible = false end end
+        if c.weapon then c.weapon.Visible = false end
+        if c.marker then c.marker.Visible = false end
+        if c.info then c.info.Visible = false end
+        return
+    end
+
+    -- Dynamic ESP color based on team
+    local espColor = isEnemy and Config.EnemyColor or Config.TeamColor
+
+    -- Box
+    if Config.DrawBox then
+        local tl = bounds.min
+        local br = bounds.max
+        local tr = Vector2.new(br.X, tl.Y)
+        local bl = Vector2.new(tl.X, br.Y)
+        local lines = c.boxLines
+        if lines and #lines >= 4 then
+            lines[1].From, lines[1].To = tl, tr; lines[1].Color = espColor; lines[1].Visible = true
+            lines[2].From, lines[2].To = tr, br; lines[2].Color = espColor; lines[2].Visible = true
+            lines[3].From, lines[3].To = br, bl; lines[3].Color = espColor; lines[3].Visible = true
+            lines[4].From, lines[4].To = bl, tl; lines[4].Color = espColor; lines[4].Visible = true
+        end
+    else
+        for _,ln in ipairs(c.boxLines) do if ln then ln.Visible = false end end
+    end
+
+    -- Name
+    if Config.DrawName and c.name then
+        c.name.Text = plr.DisplayName ~= plr.Name and string.format("%s (@%s)", plr.DisplayName, plr.Name) or plr.Name
+        c.name.Position = Vector2.new(bounds.center.X, bounds.min.Y - 14)
+        c.name.Color = THEME.TEXT
+        c.name.Size = 16
+        c.name.Visible = true
+    elseif c.name then
+        c.name.Visible = false
+    end
+
+    -- Distance
+    if Config.DrawDistance and c.distance then
+        local dist = math.floor((hrp.Position - Camera.CFrame.Position).Magnitude)
+        c.distance.Text = tostring(dist) .. "m"
+        c.distance.Position = Vector2.new(bounds.center.X, bounds.max.Y + 6)
+        c.distance.Color = THEME.TEXT
+        c.distance.Size = 14
+        c.distance.Visible = true
+    elseif c.distance then
+        c.distance.Visible = false
+    end
+
+    -- Tracer
+    if Config.DrawTracer and c.tracer then
+        local origin = tracerOrigin(Config.TracerMode)
+        c.tracer.From = origin
+        c.tracer.To = bounds.center
+        c.tracer.Color = espColor
+        c.tracer.Thickness = 1.5
+        c.tracer.Visible = true
+    elseif c.tracer then
+        c.tracer.Visible = false
+    end
+
+    -- Health bar
+    if Config.DrawHealth and c.health and hum then
+        local maxHealth = hum.MaxHealth > 0 and hum.MaxHealth or 100
+        local cur = hum.Health
+        local percent = math.clamp(cur / maxHealth, 0, 1)
+        local barHeight = bounds.height
+        local x = bounds.min.X - 8
+        local yTop = bounds.min.Y
+        
+        if c.skeletonLines and c.skeletonLines[1] then
+            local midX = x
+            local topPos = Vector2.new(midX, yTop)
+            local bottomPos = Vector2.new(midX, yTop + barHeight)
+            -- background
+            c.skeletonLines[1].From = topPos; c.skeletonLines[1].To = bottomPos; c.skeletonLines[1].Color = Color3.fromRGB(80,80,80); c.skeletonLines[1].Thickness = 4; c.skeletonLines[1].Visible = true
+            -- fill
+            local fillTop = Vector2.new(midX, yTop + (1 - percent) * barHeight)
+            local fillBottom = bottomPos
+            c.skeletonLines[2].From = fillTop; c.skeletonLines[2].To = fillBottom; c.skeletonLines[2].Color = Color3.new(1-percent, percent, 0); c.skeletonLines[2].Thickness = 4; c.skeletonLines[2].Visible = true
+        end
+        if c.health then c.health.Visible = false end
+    else
+        if c.skeletonLines and c.skeletonLines[1] then c.skeletonLines[1].Visible = false end
+        if c.skeletonLines and c.skeletonLines[2] then c.skeletonLines[2].Visible = false end
+        if c.health then c.health.Visible = false end
+    end
+
+    -- Skeleton
+    if Config.DrawSkeleton then
+        local parts = getCharacterParts(char)
+        local idx = 1
+        for _,pair in ipairs(SkeletonPairs) do
+            local aName, bName = pair[1], pair[2]
+            local a = parts[aName]; local b = parts[bName]
+            if a and b and c.skeletonLines[idx] then
+                local aPos, onA = worldToScreenVector2(a.Position)
+                local bPos, onB = worldToScreenVector2(b.Position)
+                if onA and onB then
+                    c.skeletonLines[idx].From = aPos
+                    c.skeletonLines[idx].To = bPos
+                    c.skeletonLines[idx].Color = espColor
+                    c.skeletonLines[idx].Visible = true
+                    idx = idx + 1
+                end
+            end
+        end
+        -- hide unused skeleton lines
+        for i = idx, #c.skeletonLines do
+            if c.skeletonLines[i] then c.skeletonLines[i].Visible = false end
+        end
+    else
+        for _,ln in ipairs(c.skeletonLines) do if ln then ln.Visible = false end end
+    end
+
+    -- Weapon ESP
+    if Config.DrawWeapon and c.weapon then
+        local weapon = getPlayerWeapon(char)
+        c.weapon.Text = weapon
+        c.weapon.Position = Vector2.new(bounds.center.X, bounds.max.Y + 20)
+        c.weapon.Color = THEME.TEXT
+        c.weapon.Size = 14
+        c.weapon.Visible = true
+    elseif c.weapon then
+        c.weapon.Visible = false
+    end
+
+    -- NEW: Additional info
+    if c.info then
+        local infoText = ""
+        if hum then
+            infoText = string.format("HP: %d/%d", math.floor(hum.Health), math.floor(hum.MaxHealth))
+        end
+        c.info.Text = infoText
+        c.info.Position = Vector2.new(bounds.center.X, bounds.max.Y + 35)
+        c.info.Color = THEME.TEXT
+        c.info.Size = 12
+        c.info.Visible = true
+    end
+
+    -- NEW: 3D Box
+    if Config.DrawBox3D then
+        local corners = calculate3DBox(char)
+        if corners then
+            local connections = {
+                {1,2}, {2,3}, {3,4}, {4,1}, -- bottom
+                {5,6}, {6,7}, {7,8}, {8,5}, -- top
+                {1,5}, {2,6}, {3,7}, {4,8}  -- sides
+            }
+            
+            for i, connection in ipairs(connections) do
+                if Box3DLines[i] then
+                    Box3DLines[i].From = corners[connection[1]]
+                    Box3DLines[i].To = corners[connection[2]]
+                    Box3DLines[i].Color = espColor
+                    Box3DLines[i].Visible = true
+                end
+            end
+        else
+            for i = 1, 12 do
+                if Box3DLines[i] then Box3DLines[i].Visible = false end
+            end
+        end
+    end
+
+    -- Improved Chams
+    if Config.DrawChams then
+        if not ChamsInstances[plr] then
+            ChamsInstances[plr] = createChams(char, isEnemy)
+        else
+            -- Update existing chams
+            for _, cham in pairs(ChamsInstances[plr]) do
+                if cham and cham.Parent then
+                    cham.FillColor = isEnemy and Config.EnemyColor or Config.TeamColor
+                    cham.Enabled = true
+                end
+            end
+        end
+    elseif ChamsInstances[plr] then
+        for _, cham in pairs(ChamsInstances[plr]) do
+            if cham then cham.Enabled = false end
+        end
+    end
+
+    -- Marker for aimbot target
+    if c.marker then 
+        if (CurrentTarget == plr or StickyTarget == plr) and Config.Aimbot.Enabled then
+            c.marker.Position = bounds.center
+            c.marker.Visible = true
+        else
+            c.marker.Visible = false
+        end
+    end
+end
+
+-- ENHANCED AIMBOT FUNCTIONS WITH INSTANT LOCK
+function GetClosestPlayer()
+    local closestPlayer = nil
+    local shortestDistance = Config.Aimbot.FOV
+    
+    -- ENHANCED STICKY AIM
+    if Config.Aimbot.StickyAim and StickyTarget then
+        if StickyTarget.Character and StickyTarget.Character:FindFirstChild("Humanoid") and StickyTarget.Character.Humanoid.Health > 0 then
+            local aimPart = StickyTarget.Character:FindFirstChild(Config.Aimbot.AimPart)
+            if aimPart then
+                local screenPoint, onScreen = Camera:WorldToViewportPoint(aimPart.Position)
+                
+                local fovCenter = Config.Aimbot.FOVAtMouse and Vector2.new(Mouse.X, Mouse.Y) or Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+                local distance = (Vector2.new(screenPoint.X, screenPoint.Y) - fovCenter).Magnitude
+                
+                if onScreen then
+                    if distance <= Config.Aimbot.FOV or CurrentTarget == StickyTarget then
+                        return StickyTarget
+                    end
+                end
+            end
+        else
+            StickyTarget = nil
+        end
+    end
+    
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character and player.Character:FindFirstChild("Humanoid") and player.Character.Humanoid.Health > 0 then
+            if Config.Aimbot.TeamCheck and player.Team == LocalPlayer.Team then
+                continue
+            end
+            
+            local character = player.Character
+            local aimPart = character:FindFirstChild(Config.Aimbot.AimPart)
+            if aimPart then
+                local screenPoint, onScreen = Camera:WorldToViewportPoint(aimPart.Position)
+                
+                if Config.Aimbot.VisibleCheck then
+                    local raycastParams = RaycastParams.new()
+                    raycastParams.FilterDescendantsInstances = {character, LocalPlayer.Character}
+                    raycastParams.FilterType = Enum.RaycastFilterType.Blacklist
+                    local raycastResult = workspace:Raycast(Camera.CFrame.Position, (aimPart.Position - Camera.CFrame.Position).Unit * 1000, raycastParams)
+                    
+                    if raycastResult and raycastResult.Instance:IsDescendantOf(character) then
+                        -- Visible
+                    else
+                        continue
+                    end
+                end
+                
+                if onScreen then
+                    local fovCenter = Config.Aimbot.FOVAtMouse and Vector2.new(Mouse.X, Mouse.Y) or Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+                    local distance = (Vector2.new(screenPoint.X, screenPoint.Y) - fovCenter).Magnitude
+                    
+                    if distance < shortestDistance then
+                        shortestDistance = distance
+                        closestPlayer = player
+                    end
+                end
+            end
+        end
+    end
+    
+    if closestPlayer and Config.Aimbot.StickyAim then
+        StickyTarget = closestPlayer
+    end
+    
+    return closestPlayer
+end
+
+function UpdateAimbot()
+    if not Config.Aimbot.Enabled then return end
+    
+    local shouldAim = false
+    if Config.Aimbot.Mode == "Toggle" then
+        shouldAim = AimbotActive
+    elseif Config.Aimbot.Mode == "Hold" then
+        shouldAim = AimbotHolding
+    end
+    
+    if shouldAim then
+        CurrentTarget = GetClosestPlayer()
+        if CurrentTarget and CurrentTarget.Character then
+            local aimPart = CurrentTarget.Character:FindFirstChild(Config.Aimbot.AimPart)
+            if aimPart then
+                if Config.Aimbot.CamLock then
+                    local targetPosition = aimPart.Position + (aimPart.Velocity * Config.Aimbot.Prediction)
+                    
+                    -- INSTANT LOCK: No smoothing when smoothness is 0 or LockMode is Instant
+                    if Config.Aimbot.Smoothness <= 0 or Config.Aimbot.LockMode == "Instant" then
+                        Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, targetPosition)
+                    else
+                        local currentCFrame = Camera.CFrame
+                        local newCFrame = CFrame.lookAt(currentCFrame.Position, targetPosition)
+                        Camera.CFrame = currentCFrame:Lerp(newCFrame, Config.Aimbot.Smoothness)
+                    end
+                else
+                    local screenPoint = Camera:WorldToScreenPoint(aimPart.Position + (aimPart.Velocity * Config.Aimbot.Prediction))
+                    local currentPos = Vector2.new(Mouse.X, Mouse.Y)
+                    local targetPos = Vector2.new(screenPoint.X, screenPoint.Y)
+                    
+                    local deltaX = targetPos.X - currentPos.X
+                    local deltaY = targetPos.Y - currentPos.Y
+                    
+                    -- INSTANT LOCK: Move mouse directly to target with no smoothing
+                    if Config.Aimbot.Smoothness <= 0 or Config.Aimbot.LockMode == "Instant" then
+                        mousemoverel(deltaX, deltaY)
+                    else
+                        mousemoverel(deltaX * Config.Aimbot.Smoothness, deltaY * Config.Aimbot.Smoothness)
+                    end
+                end
+            end
+        else
+            CurrentTarget = nil
+        end
+    else
+        CurrentTarget = nil
+        if not Config.Aimbot.StickyAim then
+            StickyTarget = nil
+        end
+    end
+end
+
+function UpdateFOVCircle()
+    if Config.Aimbot.ShowFOV then
+        if not FOVCircle then
+            FOVCircle = createDrawing("Circle", {
+                Color = Config.Aimbot.FOVColor,
+                Thickness = 1,
+                Visible = true,
+                Filled = false
+            })
+        end
+        
+        local fovPosition = Config.Aimbot.FOVAtMouse and Vector2.new(Mouse.X, Mouse.Y) or Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+        FOVCircle.Position = fovPosition
+        FOVCircle.Radius = Config.Aimbot.FOV
+        FOVCircle.Visible = true
+    elseif FOVCircle then
+        FOVCircle.Visible = false
+    end
+end
+
+-- SPECTATE FUNCTIONS
+function StartSpectate(targetPlayer)
+    if not targetPlayer or not targetPlayer.Character then return end
+    
+    Config.Spectate.Target = targetPlayer
+    Config.Spectate.Enabled = true
+    
+    OriginalCameraSubject = Camera.CameraSubject
+    Camera.CameraSubject = targetPlayer.Character:FindFirstChildOfClass("Humanoid")
+    
+    print("Now spectating: " .. targetPlayer.Name)
+end
+
+function StopSpectate()
+    Config.Spectate.Enabled = false
+    Config.Spectate.Target = nil
+    
+    if OriginalCameraSubject then
+        Camera.CameraSubject = OriginalCameraSubject
+    else
+        if LocalPlayer.Character then
+            Camera.CameraSubject = LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        end
+    end
+    
+    print("Stopped spectating")
+end
+
+function ToggleSpectate()
+    if Config.Spectate.Enabled then
+        StopSpectate()
+    else
+        local closestPlayer = GetClosestPlayer()
+        if closestPlayer then
+            StartSpectate(closestPlayer)
+        else
+            print("No valid player to spectate")
+        end
+    end
+end
+
+-- FLY FUNCTIONS
+function ToggleFly()
+    if not LocalPlayer.Character then return end
+    
+    FlyActive = not FlyActive
+    
+    if FlyActive then
+        EnableFly()
+    else
+        DisableFly()
+    end
+end
+
+function EnableFly()
+    local character = LocalPlayer.Character
+    if not character then return end
+    
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+    
+    -- Create fly controls
+    FlyBodyVelocity = Instance.new("BodyVelocity")
+    FlyBodyVelocity.Velocity = Vector3.new(0, 0, 0)
+    FlyBodyVelocity.MaxForce = Vector3.new(40000, 40000, 40000)
+    FlyBodyVelocity.P = 1250
+    FlyBodyVelocity.Parent = character.HumanoidRootPart
+    
+    FlyBodyGyro = Instance.new("BodyGyro")
+    FlyBodyGyro.MaxTorque = Vector3.new(50000, 50000, 50000)
+    FlyBodyGyro.P = 3000
+    FlyBodyGyro.Parent = character.HumanoidRootPart
+    
+    -- Set initial state
+    humanoid.PlatformStand = true
+    
+    print("Fly enabled - Speed: " .. Config.Fly.Speed)
+end
+
+function DisableFly()
+    local character = LocalPlayer.Character
+    if not character then return end
+    
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        humanoid.PlatformStand = false
+    end
+    
+    if FlyBodyVelocity then
+        FlyBodyVelocity:Destroy()
+        FlyBodyVelocity = nil
+    end
+    
+    if FlyBodyGyro then
+        FlyBodyGyro:Destroy()
+        FlyBodyGyro = nil
+    end
+    
+    print("Fly disabled")
+end
+
+function UpdateFly()
+    if not FlyActive or not FlyBodyVelocity or not FlyBodyGyro then return end
+    
+    local character = LocalPlayer.Character
+    if not character then return end
+    
+    local rootPart = character.HumanoidRootPart
+    if not rootPart then return end
+    
+    -- Update gyro to match camera
+    FlyBodyGyro.CFrame = Camera.CFrame
+    
+    -- Calculate movement direction
+    local moveDirection = Vector3.new(0, 0, 0)
+    
+    if UserInputService:IsKeyDown(Enum.KeyCode.W) then
+        moveDirection = moveDirection + Camera.CFrame.LookVector
+    end
+    if UserInputService:IsKeyDown(Enum.KeyCode.S) then
+        moveDirection = moveDirection - Camera.CFrame.LookVector
+    end
+    if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+        moveDirection = moveDirection - Camera.CFrame.RightVector
+    end
+    if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+        moveDirection = moveDirection + Camera.CFrame.RightVector
+    end
+    if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+        moveDirection = moveDirection + Vector3.new(0, 1, 0)
+    end
+    if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+        moveDirection = moveDirection - Vector3.new(0, 1, 0)
+    end
+    
+    -- Apply speed and set velocity
+    if moveDirection.Magnitude > 0 then
+        moveDirection = moveDirection.Unit * Config.Fly.Speed
+    end
+    
+    FlyBodyVelocity.Velocity = moveDirection
+end
+
+-- SPEED FUNCTIONS
+function ToggleSpeed()
+    if not LocalPlayer.Character then return end
+    
+    SpeedActive = not SpeedActive
+    
+    if SpeedActive then
+        EnableSpeed()
+    else
+        DisableSpeed()
+    end
+end
+
+function EnableSpeed()
+    local character = LocalPlayer.Character
+    if not character then return end
+    
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+    
+    -- Store original walk speed
+    OriginalWalkSpeed = humanoid.WalkSpeed
+    
+    -- Set new walk speed
+    humanoid.WalkSpeed = Config.Speed.Speed
+    
+    print("Speed enabled - Speed: " .. Config.Speed.Speed)
+end
+
+function DisableSpeed()
+    local character = LocalPlayer.Character
+    if not character then return end
+    
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if humanoid and OriginalWalkSpeed then
+        humanoid.WalkSpeed = OriginalWalkSpeed
+    end
+    
+    print("Speed disabled")
+end
+
+-- INFINITE JUMP FUNCTIONS
+function ToggleInfJump()
+    InfJumpActive = not InfJumpActive
+    
+    if InfJumpActive then
+        EnableInfJump()
+    else
+        DisableInfJump()
+    end
+end
+
+function EnableInfJump()
+    if JumpConnection then
+        JumpConnection:Disconnect()
+    end
+    
+    JumpConnection = UserInputService.JumpRequest:Connect(function()
+        if InfJumpActive and LocalPlayer.Character then
+            local humanoid = LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+            if humanoid then
+                humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+            end
+        end
+    end)
+    
+    print("Infinite Jump enabled")
+end
+
+function DisableInfJump()
+    if JumpConnection then
+        JumpConnection:Disconnect()
+        JumpConnection = nil
+    end
+    
+    print("Infinite Jump disabled")
+end
+
+-- Teleport to player function
+function TeleportToPlayer(targetPlayer)
+    if not targetPlayer or not targetPlayer.Character then 
+        print("Target player or character not found")
+        return false
+    end
+    
+    local targetHRP = targetPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local localHRP = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    
+    if not targetHRP or not localHRP then
+        print("Cannot find HumanoidRootPart")
+        return false
+    end
+    
+    local offset = Vector3.new(0, 3, 0)
+    localHRP.CFrame = targetHRP.CFrame + offset
+    
+    print("Teleported to " .. targetPlayer.Name)
+    return true
+end
+
+-- Player events
+Players.PlayerAdded:Connect(function(plr)
+    createContainerForPlayer(plr)
+
+    plr.CharacterAdded:Connect(function(char)
+        local cont = createContainerForPlayer(plr)
+        cont.alive = true
+    end)
+
+    plr.CharacterRemoving:Connect(function()
+        local cont = ESPContainers[plr]
+        if cont then
+            cont.alive = false
+            for _,ln in ipairs(cont.boxLines) do if ln then ln.Visible = false end end
+            if cont.name then cont.name.Visible = false end
+            if cont.distance then cont.distance.Visible = false end
+            if cont.tracer then cont.tracer.Visible = false end
+            for _,ln in ipairs(cont.skeletonLines) do if ln then ln.Visible = false end end
+            if cont.weapon then cont.weapon.Visible = false end
+            if cont.marker then cont.marker.Visible = false end
+            if cont.info then cont.info.Visible = false end
+        end
+    end)
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
+    cleanupContainer(plr)
+    
+    if Config.Spectate.Target == plr then
+        StopSpectate()
+    end
+end)
+
+-- Create containers for existing players
+for _,plr in ipairs(Players:GetPlayers()) do
+    if plr ~= LocalPlayer then
+        createContainerForPlayer(plr)
+        plr.CharacterAdded:Connect(function() createContainerForPlayer(plr) end)
+    end
+end
+
+-- Create enhanced ESP elements
+createEnhancedESP()
+
+-- UI creation
+local function createUI()
+    local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "SpartanUI"
+    screenGui.ResetOnSpawn = false
+    screenGui.Parent = playerGui
+
+    local main = Instance.new("Frame")
+    main.Name = "Main"
+    main.Size = UDim2.new(0,500,0,650) -- Increased height for new features
+    main.Position = UDim2.new(0.02,0,0.1,0)
+    main.BackgroundColor3 = THEME.BG
+    main.BorderSizePixel = 0
+    main.Parent = screenGui
+    main.Active = true
+    main.Draggable = true
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1,0,0,34)
+    title.Position = UDim2.new(0,0,0,0)
+    title.BackgroundColor3 = THEME.ACCENT
+    title.Text = "Spartan UI - " .. GameInfo.Name
+    title.TextColor3 = THEME.TEXT
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 15
+    title.Parent = main
+
+    -- sidebar
+    local sidebar = Instance.new("Frame")
+    sidebar.Size = UDim2.new(0,120,1,-34)
+    sidebar.Position = UDim2.new(0,0,0,34)
+    sidebar.BackgroundColor3 = THEME.SECOND
+    sidebar.Parent = main
+
+    local content = Instance.new("Frame")
+    content.Size = UDim2.new(1,-120,1,-34)
+    content.Position = UDim2.new(0,120,0,34)
+    content.BackgroundTransparency = 1
+    content.Parent = main
+
+    -- Tab buttons
+    local function makeTabButton(text, y)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(0,110,0,30)
+        b.Position = UDim2.new(0,5,0,5 + (y-1)*35)
+        b.BackgroundColor3 = THEME.SECOND
+        b.Text = text
+        b.TextColor3 = THEME.TEXT
+        b.Font = Enum.Font.Gotham
+        b.TextSize = 14
+        b.Parent = sidebar
+        return b
+    end
+
+    local btnESP = makeTabButton("ESP",1)
+    local btnAimbot = makeTabButton("Aimbot",2)
+    local btnSpectate = makeTabButton("Spectate",3)
+    local btnPlayerList = makeTabButton("Player List",4)
+    local btnFly = makeTabButton("Fly",5)
+    local btnSpeed = makeTabButton("Speed",6)
+    local btnMovement = makeTabButton("Movement",7)
+    local btnSettings = makeTabButton("Settings",8)
+    -- NEW: Hitbox Expander tab
+    local btnHitbox = makeTabButton("Hitbox",9)
+
+    -- Pages
+    local pages = {}
+    local function createPage(name)
+        local p = Instance.new("ScrollingFrame")
+        p.Size = UDim2.new(1,-10,1,-10)
+        p.Position = UDim2.new(0,5,0,5)
+        p.BackgroundTransparency = 1
+        p.ScrollBarThickness = 5
+        p.ScrollBarImageColor3 = THEME.ACCENT
+        p.CanvasSize = UDim2.new(0,0,2,0)
+        p.Parent = content
+        p.Visible = false
+        pages[name] = p
+        return p
+    end
+
+    local pageESP = createPage("ESP")
+    local pageAimbot = createPage("Aimbot")
+    local pageSpectate = createPage("Spectate")
+    local pagePlayerList = createPage("Player List")
+    local pageFly = createPage("Fly")
+    local pageSpeed = createPage("Speed")
+    local pageMovement = createPage("Movement")
+    local pageSettings = createPage("Settings")
+    -- NEW: Hitbox Expander page
+    local pageHitbox = createPage("Hitbox")
+    pageESP.Visible = true
+
+    btnESP.MouseButton1Click:Connect(function()
+        for _,v in pairs(pages) do v.Visible = false end
+        pageESP.Visible = true
+    end)
+    
+    btnAimbot.MouseButton1Click:Connect(function()
+        for _,v in pairs(pages) do v.Visible = false end
+        pageAimbot.Visible = true
+    end)
+    
+    btnSpectate.MouseButton1Click:Connect(function()
+        for _,v in pairs(pages) do v.Visible = false end
+        pageSpectate.Visible = true
+    end)
+    
+    btnPlayerList.MouseButton1Click:Connect(function()
+        for _,v in pairs(pages) do v.Visible = false end
+        pagePlayerList.Visible = true
+        UpdatePlayerList()
+    end)
+    
+    btnFly.MouseButton1Click:Connect(function()
+        for _,v in pairs(pages) do v.Visible = false end
+        pageFly.Visible = true
+    end)
+    
+    btnSpeed.MouseButton1Click:Connect(function()
+        for _,v in pairs(pages) do v.Visible = false end
+        pageSpeed.Visible = true
+    end)
+    
+    btnMovement.MouseButton1Click:Connect(function()
+        for _,v in pairs(pages) do v.Visible = false end
+        pageMovement.Visible = true
+    end)
+    
+    btnSettings.MouseButton1Click:Connect(function()
+        for _,v in pairs(pages) do v.Visible = false end
+        pageSettings.Visible = true
+    end)
+    
+    -- NEW: Hitbox Expander tab functionality
+    btnHitbox.MouseButton1Click:Connect(function()
+        for _,v in pairs(pages) do v.Visible = false end
+        pageHitbox.Visible = true
+    end)
+
+    -- Helper: add toggle
+    local function addToggle(parent, label, default, callback)
+        local y = #parent:GetChildren() * 30
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(1,-10,0,28)
+        frame.Position = UDim2.new(0,5,0,y)
+        frame.BackgroundTransparency = 1
+        frame.Parent = parent
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(0.7,0,1,0)
+        lbl.Position = UDim2.new(0,0,0,0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = label
+        lbl.TextColor3 = THEME.TEXT
+        lbl.Font = Enum.Font.Gotham
+        lbl.TextSize = 14
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.Parent = frame
+
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0.28,0,0.8,0)
+        btn.Position = UDim2.new(0.72,0,0.1,0)
+        btn.BackgroundColor3 = default and Color3.fromRGB(60,140,255) or THEME.SECOND
+        btn.Text = default and "ON" or "OFF"
+        btn.TextColor3 = THEME.TEXT
+        btn.Font = Enum.Font.Gotham
+        btn.TextSize = 12
+        btn.Parent = frame
+
+        local state = default
+        btn.MouseButton1Click:Connect(function()
+            state = not state
+            btn.BackgroundColor3 = state and Color3.fromRGB(60,140,255) or THEME.SECOND
+            btn.Text = state and "ON" or "OFF"
+            pcall(callback, state)
+        end)
+        return {frame=frame, button=btn, set=function(v) state=v; btn.BackgroundColor3 = v and Color3.fromRGB(60,140,255) or THEME.SECOND; btn.Text = v and "ON" or "OFF" end}
+    end
+
+    -- Helper: add dropdown
+    local function addDropdown(parent, label, options, default, callback)
+        local y = #parent:GetChildren() * 30
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(1,-10,0,50)
+        frame.Position = UDim2.new(0,5,0,y)
+        frame.BackgroundTransparency = 1
+        frame.Parent = parent
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1,0,0,20)
+        lbl.Position = UDim2.new(0,0,0,0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = label
+        lbl.TextColor3 = THEME.TEXT
+        lbl.Font = Enum.Font.Gotham
+        lbl.TextSize = 14
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.Parent = frame
+
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0.6,0,0,22)
+        btn.Position = UDim2.new(0,0,0,24)
+        btn.BackgroundColor3 = THEME.SECOND
+        btn.Text = tostring(default)
+        btn.TextColor3 = THEME.TEXT
+        btn.Font = Enum.Font.Gotham
+        btn.TextSize = 12
+        btn.Parent = frame
+
+        btn.MouseButton1Click:Connect(function()
+            local idx = 1
+            for i,opt in ipairs(options) do
+                if tostring(opt) == tostring(btn.Text) then idx = i; break end
+            end
+            idx = idx % #options + 1
+            btn.Text = tostring(options[idx])
+            pcall(callback, options[idx])
+        end)
+        return {frame=frame, button=btn}
+    end
+
+    -- Helper: add slider
+    local function addSlider(parent, label, min, max, default, callback)
+        local y = #parent:GetChildren() * 40
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(1,-10,0,50)
+        frame.Position = UDim2.new(0,5,0,y)
+        frame.BackgroundTransparency = 1
+        frame.Parent = parent
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1,0,0,20)
+        lbl.Position = UDim2.new(0,0,0,0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = label .. ": " .. tostring(default)
+        lbl.TextColor3 = THEME.TEXT
+        lbl.Font = Enum.Font.Gotham
+        lbl.TextSize = 14
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.Parent = frame
+
+        local slider = Instance.new("Frame")
+        slider.Size = UDim2.new(1,0,0,6)
+        slider.Position = UDim2.new(0,0,0,30)
+        slider.BackgroundColor3 = THEME.SECOND
+        slider.BorderSizePixel = 0
+        slider.Parent = frame
+
+        local fill = Instance.new("Frame")
+        fill.Size = UDim2.new((default - min) / (max - min), 0, 1, 0)
+        fill.Position = UDim2.new(0,0,0,0)
+        fill.BackgroundColor3 = THEME.ACCENT
+        fill.BorderSizePixel = 0
+        fill.Parent = slider
+
+        local dragging = false
+        local function update(x)
+            local relative = math.clamp((x - slider.AbsolutePosition.X) / slider.AbsoluteSize.X, 0, 1)
+            local value = math.floor(min + (max - min) * relative)
+            fill.Size = UDim2.new(relative, 0, 1, 0)
+            lbl.Text = label .. ": " .. tostring(value)
+            callback(value)
+        end
+
+        slider.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                dragging = true
+                update(input.Position.X)
+            end
+        end)
+
+        slider.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                dragging = false
+            end
+        end)
+
+        game:GetService("UserInputService").InputChanged:Connect(function(input)
+            if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+                update(input.Position.X)
+            end
+        end)
+
+        return {frame=frame, label=lbl, fill=fill}
+    end
+
+    -- Player List Functionality
+    local playerListEntries = {}
+    
+    function UpdatePlayerList()
+        for _, entry in pairs(playerListEntries) do
+            if entry.frame then
+                entry.frame:Destroy()
+            end
+        end
+        playerListEntries = {}
+        
+        local players = Players:GetPlayers()
+        local yPosition = 0
+        
+        for _, player in pairs(players) do
+            if player ~= LocalPlayer then
+                local entryFrame = Instance.new("Frame")
+                entryFrame.Size = UDim2.new(1, -10, 0, 60)
+                entryFrame.Position = UDim2.new(0, 5, 0, yPosition)
+                entryFrame.BackgroundColor3 = THEME.SECOND
+                entryFrame.BorderSizePixel = 0
+                entryFrame.Parent = pagePlayerList
+                
+                local playerName = Instance.new("TextLabel")
+                playerName.Size = UDim2.new(0.6, 0, 0.4, 0)
+                playerName.Position = UDim2.new(0, 5, 0, 0)
+                playerName.BackgroundTransparency = 1
+                playerName.Text = player.DisplayName ~= player.Name and string.format("%s (@%s)", player.DisplayName, player.Name) or player.Name
+                playerName.TextColor3 = THEME.TEXT
+                playerName.Font = Enum.Font.Gotham
+                playerName.TextSize = 14
+                playerName.TextXAlignment = Enum.TextXAlignment.Left
+                playerName.Parent = entryFrame
+                
+                local spectateButton = Instance.new("TextButton")
+                spectateButton.Size = UDim2.new(0.45, 0, 0.4, 0)
+                spectateButton.Position = UDim2.new(0, 5, 0.5, 0)
+                spectateButton.BackgroundColor3 = THEME.ACCENT
+                spectateButton.Text = "Spectate"
+                spectateButton.TextColor3 = THEME.TEXT
+                spectateButton.Font = Enum.Font.Gotham
+                spectateButton.TextSize = 12
+                spectateButton.Parent = entryFrame
+                
+                spectateButton.MouseButton1Click:Connect(function()
+                    StartSpectate(player)
+                    for _,v in pairs(pages) do v.Visible = false end
+                    pageSpectate.Visible = true
+                end)
+                
+                local teleportButton = Instance.new("TextButton")
+                teleportButton.Size = UDim2.new(0.45, 0, 0.4, 0)
+                teleportButton.Position = UDim2.new(0.5, 0, 0.5, 0)
+                teleportButton.BackgroundColor3 = Color3.fromRGB(100, 200, 100)
+                teleportButton.Text = "Teleport"
+                teleportButton.TextColor3 = THEME.TEXT
+                teleportButton.Font = Enum.Font.Gotham
+                teleportButton.TextSize = 12
+                teleportButton.Parent = entryFrame
+                
+                teleportButton.MouseButton1Click:Connect(function()
+                    TeleportToPlayer(player)
+                end)
+                
+                table.insert(playerListEntries, {frame = entryFrame, player = player})
+                yPosition = yPosition + 65
+            end
+        end
+        
+        pagePlayerList.CanvasSize = UDim2.new(0, 0, 0, yPosition + 10)
+    end
+    
+    Players.PlayerAdded:Connect(function()
+        if pagePlayerList.Visible then
+            UpdatePlayerList()
+        end
+    end)
+    
+    Players.PlayerRemoving:Connect(function()
+        if pagePlayerList.Visible then
+            UpdatePlayerList()
+        end
+    end)
+
+    -- Add ESP toggles
+    local tBox = addToggle(pageESP, "Box ESP", Config.DrawBox, function(v) Config.DrawBox = v end)
+    local tName = addToggle(pageESP, "Name ESP", Config.DrawName, function(v) Config.DrawName = v end)
+    local tTracer = addToggle(pageESP, "Tracer", Config.DrawTracer, function(v) Config.DrawTracer = v end)
+    local tHealth = addToggle(pageESP, "Health Bar", Config.DrawHealth, function(v) Config.DrawHealth = v end)
+    local tDistance = addToggle(pageESP, "Distance", Config.DrawDistance, function(v) Config.DrawDistance = v end)
+    local tSkeleton = addToggle(pageESP, "Skeleton", Config.DrawSkeleton, function(v) Config.DrawSkeleton = v end)
+    local tWeapon = addToggle(pageESP, "Weapon ESP", Config.DrawWeapon, function(v) Config.DrawWeapon = v end)
+    local tChams = addToggle(pageESP, "Chams", Config.DrawChams, function(v) Config.DrawChams = v end)
+    local tTeamCheckESP = addToggle(pageESP, "Team Check ESP", Config.TeamCheckESP, function(v) Config.TeamCheckESP = v end)
+    
+    -- Enhanced ESP toggles
+    local tCrosshair = addToggle(pageESP, "Crosshair", Config.DrawCrosshair, function(v) 
+        Config.DrawCrosshair = v 
+        if Crosshair then
+            Crosshair.horizontal.Visible = v
+            Crosshair.vertical.Visible = v
+        end
+    end)
+    
+    local tFOVDisplay = addToggle(pageESP, "FOV Display", Config.DrawFOV, function(v) 
+        Config.DrawFOV = v 
+        if FOVDisplay then FOVDisplay.Visible = v end
+    end)
+    
+    local tInfoDisplay = addToggle(pageESP, "Info Display", Config.DrawInfo, function(v) 
+        Config.DrawInfo = v 
+        if InfoDisplay then InfoDisplay.Visible = v end
+    end)
+    
+    local tBox3D = addToggle(pageESP, "3D Box", Config.DrawBox3D, function(v) Config.DrawBox3D = v end)
+    
+    local sMaxDistance = addSlider(pageESP, "Max Distance", 50, 2000, Config.MaxDistance, function(v) 
+        Config.MaxDistance = v 
+    end)
+
+    -- Add Aimbot controls
+    local tAimbot = addToggle(pageAimbot, "Enable Aimbot", Config.Aimbot.Enabled, function(v) 
+        Config.Aimbot.Enabled = v 
+    end)
+    
+    local keybindDropdown = addDropdown(pageAimbot, "Keybind", {"Q", "E", "R", "F", "C", "X", "LeftButton", "RightButton", "MiddleButton", "MouseButton4", "MouseButton5"}, Config.Aimbot.Keybind, function(opt) 
+        Config.Aimbot.Keybind = opt 
+    end)
+    
+    local modeDropdown = addDropdown(pageAimbot, "Mode", {"Toggle", "Hold"}, Config.Aimbot.Mode, function(opt) 
+        Config.Aimbot.Mode = opt 
+    end)
+    
+    local partDropdown = addDropdown(pageAimbot, "Aim Part", {"Head", "HumanoidRootPart", "UpperTorso"}, Config.Aimbot.AimPart, function(opt) 
+        Config.Aimbot.AimPart = opt 
+    end)
+    
+    local tStickyAim = addToggle(pageAimbot, "Sticky Aim", Config.Aimbot.StickyAim, function(v) 
+        Config.Aimbot.StickyAim = v 
+    end)
+    
+    local tCamLock = addToggle(pageAimbot, "Camera Lock", Config.Aimbot.CamLock, function(v) 
+        Config.Aimbot.CamLock = v 
+    end)
+    
+    local tFOVAtMouse = addToggle(pageAimbot, "FOV At Mouse", Config.Aimbot.FOVAtMouse, function(v) 
+        Config.Aimbot.FOVAtMouse = v 
+        UpdateFOVCircle()
+    end)
+    
+    local tTeamCheck = addToggle(pageAimbot, "Team Check", Config.Aimbot.TeamCheck, function(v) 
+        Config.Aimbot.TeamCheck = v 
+    end)
+    
+    local tVisibleCheck = addToggle(pageAimbot, "Visible Check", Config.Aimbot.VisibleCheck, function(v) 
+        Config.Aimbot.VisibleCheck = v 
+    end)
+    
+    local tShowFOV = addToggle(pageAimbot, "Show FOV Circle", Config.Aimbot.ShowFOV, function(v) 
+        Config.Aimbot.ShowFOV = v 
+        UpdateFOVCircle()
+    end)
+    
+    -- Instant lock mode
+    local lockModeDropdown = addDropdown(pageAimbot, "Lock Mode", {"Instant", "Smooth"}, Config.Aimbot.LockMode, function(opt) 
+        Config.Aimbot.LockMode = opt 
+    end)
+    
+    local sSmoothness = addSlider(pageAimbot, "Smoothness", 0, 20, Config.Aimbot.Smoothness * 10, function(v) 
+        Config.Aimbot.Smoothness = v / 10 
+    end)
+    
+    local sFOV = addSlider(pageAimbot, "FOV", 1, 360, Config.Aimbot.FOV, function(v) 
+        Config.Aimbot.FOV = v 
+        UpdateFOVCircle()
+    end)
+    
+    local sPrediction = addSlider(pageAimbot, "Prediction", 0, 20, Config.Aimbot.Prediction * 10, function(v) 
+        Config.Aimbot.Prediction = v / 10 
+    end)
+
+    -- Add Spectate controls
+    local tSpectate = addToggle(pageSpectate, "Enable Spectate", Config.Spectate.Enabled, function(v) 
+        if v then
+            local closestPlayer = GetClosestPlayer()
+            if closestPlayer then
+                StartSpectate(closestPlayer)
+            else
+                print("No valid player to spectate")
+            end
+        else
+            StopSpectate()
+        end
+    end)
+    
+    local spectateKeybind = addDropdown(pageSpectate, "Spectate Keybind", {"V", "B", "N", "M"}, Config.Spectate.Keybind, function(opt) 
+        Config.Spectate.Keybind = opt 
+    end)
+    
+    local nextSpectateBtn = Instance.new("TextButton")
+    nextSpectateBtn.Size = UDim2.new(0.4,0,0,25)
+    nextSpectateBtn.Position = UDim2.new(0.05,0,0,60)
+    nextSpectateBtn.Text = "Next Player"
+    nextSpectateBtn.Parent = pageSpectate
+    nextSpectateBtn.BackgroundColor3 = THEME.ACCENT
+    nextSpectateBtn.TextColor3 = THEME.TEXT
+    nextSpectateBtn.Font = Enum.Font.Gotham
+    nextSpectateBtn.TextSize = 12
+    
+    nextSpectateBtn.MouseButton1Click:Connect(function()
+        if Config.Spectate.Enabled then
+            local players = Players:GetPlayers()
+            local currentIndex = 1
+            for i, player in ipairs(players) do
+                if player == Config.Spectate.Target then
+                    currentIndex = i
+                    break
+                end
+            end
+            
+            local nextIndex = (currentIndex % #players) + 1
+            StartSpectate(players[nextIndex])
+        end
+    end)
+    
+    local prevSpectateBtn = Instance.new("TextButton")
+    prevSpectateBtn.Size = UDim2.new(0.4,0,0,25)
+    prevSpectateBtn.Position = UDim2.new(0.55,0,0,60)
+    prevSpectateBtn.Text = "Prev Player"
+    prevSpectateBtn.Parent = pageSpectate
+    prevSpectateBtn.BackgroundColor3 = THEME.ACCENT
+    prevSpectateBtn.TextColor3 = THEME.TEXT
+    prevSpectateBtn.Font = Enum.Font.Gotham
+    prevSpectateBtn.TextSize = 12
+    
+    prevSpectateBtn.MouseButton1Click:Connect(function()
+        if Config.Spectate.Enabled then
+            local players = Players:GetPlayers()
+            local currentIndex = 1
+            for i, player in ipairs(players) do
+                if player == Config.Spectate.Target then
+                    currentIndex = i
+                    break
+                end
+            end
+            
+            local prevIndex = ((currentIndex - 2) % #players) + 1
+            StartSpectate(players[prevIndex])
+        end
+    end)
+
+    -- Fly controls
+    local tFly = addToggle(pageFly, "Enable Fly", FlyActive, function(v) 
+        ToggleFly()
+    end)
+    
+    local flyKeybind = addDropdown(pageFly, "Fly Keybind", {"F", "G", "H", "J"}, Config.Fly.Keybind, function(opt) 
+        Config.Fly.Keybind = opt 
+    end)
+    
+    local sFlySpeed = addSlider(pageFly, "Fly Speed", 1, 100, Config.Fly.Speed, function(v) 
+        Config.Fly.Speed = v 
+    end)
+    
+    -- Fly instructions
+    local flyInstructions = Instance.new("TextLabel")
+    flyInstructions.Size = UDim2.new(1, -10, 0, 80)
+    flyInstructions.Position = UDim2.new(0, 5, 0, 100)
+    flyInstructions.BackgroundTransparency = 1
+    flyInstructions.Text = "Fly Controls:\nWASD - Move\nSpace - Up\nShift - Down\nMouse - Look"
+    flyInstructions.TextColor3 = THEME.TEXT
+    flyInstructions.Font = Enum.Font.Gotham
+    flyInstructions.TextSize = 12
+    flyInstructions.TextXAlignment = Enum.TextXAlignment.Left
+    flyInstructions.TextYAlignment = Enum.TextYAlignment.Top
+    flyInstructions.Parent = pageFly
+
+    -- Speed controls
+    local tSpeed = addToggle(pageSpeed, "Enable Speed", SpeedActive, function(v) 
+        ToggleSpeed()
+    end)
+    
+    local speedKeybind = addDropdown(pageSpeed, "Speed Keybind", {"X", "C", "V", "B"}, Config.Speed.Keybind, function(opt) 
+        Config.Speed.Keybind = opt 
+    end)
+    
+    local sSpeed = addSlider(pageSpeed, "Speed", 16, 100, Config.Speed.Speed, function(v) 
+        Config.Speed.Speed = v 
+        if SpeedActive then
+            -- Update speed immediately if active
+            local character = LocalPlayer.Character
+            if character then
+                local humanoid = character:FindFirstChildOfClass("Humanoid")
+                if humanoid then
+                    humanoid.WalkSpeed = v
+                end
+            end
+        end
+    end)
+
+    -- Movement controls (Infinite Jump)
+    local tInfJump = addToggle(pageMovement, "Infinite Jump", InfJumpActive, function(v) 
+        ToggleInfJump()
+    end)
+    
+    local infJumpKeybind = addDropdown(pageMovement, "Inf Jump Keybind", {"Z", "X", "C", "V"}, Config.InfJump.Keybind, function(opt) 
+        Config.InfJump.Keybind = opt 
+    end)
+
+    -- NEW: Hitbox Expander controls
+    local tHitbox = addToggle(pageHitbox, "Enable Hitbox Expander", Config.HitboxExpander.Enabled, function(v) 
+        Config.HitboxExpander.Enabled = v 
+        toggleHitboxExpander()
+    end)
+    
+    local sHitboxSize = addSlider(pageHitbox, "Hitbox Size Multiplier", 1, 5, Config.HitboxExpander.Size, function(v) 
+        Config.HitboxExpander.Size = v 
+        updateHitboxExpander()
+    end)
+    
+    local sHitboxTransparency = addSlider(pageHitbox, "Hitbox Transparency", 0, 10, Config.HitboxExpander.Transparency * 10, function(v) 
+        Config.HitboxExpander.Transparency = v / 10 
+        updateHitboxExpander()
+    end)
+    
+    -- Hitbox color button
+    local hitboxColorBtn = Instance.new("TextButton")
+    hitboxColorBtn.Size = UDim2.new(0.6,0,0,22)
+    hitboxColorBtn.Position = UDim2.new(0,0,0,150)
+    hitboxColorBtn.Text = "Change Hitbox Color"
+    hitboxColorBtn.Parent = pageHitbox
+    hitboxColorBtn.BackgroundColor3 = THEME.SECOND
+    hitboxColorBtn.TextColor3 = THEME.TEXT
+    hitboxColorBtn.Font = Enum.Font.Gotham
+    hitboxColorBtn.TextSize = 12
+
+    local hitboxColors = {
+        Color3.fromRGB(255, 0, 0),
+        Color3.fromRGB(0, 255, 0),
+        Color3.fromRGB(0, 0, 255),
+        Color3.fromRGB(255, 255, 0),
+        Color3.fromRGB(255, 0, 255)
+    }
+    local hitboxColorIndex = 1
+    hitboxColorBtn.MouseButton1Click:Connect(function()
+        hitboxColorIndex = hitboxColorIndex % #hitboxColors + 1
+        Config.HitboxExpander.Color = hitboxColors[hitboxColorIndex]
+        updateHitboxExpander()
+    end)
+
+    -- Settings
+    local tracerDropdown = addDropdown(pageSettings, "Tracer Origin", {"Bottom","Top","Center","Mouse"}, Config.TracerMode, function(opt) Config.TracerMode = opt end)
+
+    -- Color cycling for ESP color
+    local colorBtn = Instance.new("TextButton")
+    colorBtn.Size = UDim2.new(0.6,0,0,22)
+    colorBtn.Position = UDim2.new(0,0,0,90)
+    colorBtn.Text = "Cycle Color"
+    colorBtn.Parent = pageSettings
+    colorBtn.BackgroundColor3 = THEME.SECOND
+    colorBtn.TextColor3 = THEME.TEXT
+    colorBtn.Font = Enum.Font.Gotham
+    colorBtn.TextSize = 12
+
+    local colors = {
+        Color3.fromRGB(0,255,0),
+        Color3.fromRGB(0,200,255),
+        Color3.fromRGB(255,100,0),
+        Color3.fromRGB(255,0,0),
+        Color3.fromRGB(255,0,255)
+    }
+    local colorIndex = 1
+    colorBtn.MouseButton1Click:Connect(function()
+        colorIndex = colorIndex % #colors + 1
+        Config.ESPColor = colors[colorIndex]
+    end)
+
+    -- Refresh button
+    local refreshBtn = Instance.new("TextButton")
+    refreshBtn.Size = UDim2.new(0.6,0,0,22)
+    refreshBtn.Position = UDim2.new(0,0,0,120)
+    refreshBtn.Text = "Refresh Containers"
+    refreshBtn.Parent = pageSettings
+    refreshBtn.BackgroundColor3 = THEME.SECOND
+    refreshBtn.TextColor3 = THEME.TEXT
+    refreshBtn.Font = Enum.Font.Gotham
+    refreshBtn.TextSize = 12
+    refreshBtn.MouseButton1Click:Connect(function()
+        for plr,_ in pairs(ESPContainers) do cleanupContainer(plr) end
+        for _,plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer then createContainerForPlayer(plr) end
+        end
+    end)
+
+    -- Keybind label
+    local kbLabel = Instance.new("TextLabel")
+    kbLabel.Size = UDim2.new(1, -10, 0, 30)
+    kbLabel.Position = UDim2.new(0,5,1,-35)
+    kbLabel.BackgroundTransparency = 1
+    kbLabel.Text = "Toggle UI: INSERT | Aimbot: " .. Config.Aimbot.Keybind .. " | Spectate: " .. Config.Spectate.Keybind .. " | Fly: " .. Config.Fly.Keybind .. " | Speed: " .. Config.Speed.Keybind .. " | Inf Jump: " .. Config.InfJump.Keybind
+    kbLabel.TextColor3 = THEME.TEXT
+    kbLabel.Font = Enum.Font.Gotham
+    kbLabel.TextSize = 13
+    kbLabel.TextXAlignment = Enum.TextXAlignment.Left
+    kbLabel.Parent = pageSettings
+
+    return screenGui
+end
+
+local screenGui = createUI()
+
+-- Input Handling with proper MouseButton4 and MouseButton5 support
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    
+    -- UI Toggle
+    if input.KeyCode == Enum.KeyCode.Insert then
+        Config.UIVisible = not Config.UIVisible
+        if screenGui then
+            screenGui.Enabled = Config.UIVisible
+        end
+    end
+    
+    -- Aimbot Toggle/Hold
+    local isAimbotKey = false
+    if Config.Aimbot.Keybind == "LeftButton" and input.UserInputType == Enum.UserInputType.MouseButton1 then
+        isAimbotKey = true
+    elseif Config.Aimbot.Keybind == "RightButton" and input.UserInputType == Enum.UserInputType.MouseButton2 then
+        isAimbotKey = true
+    elseif Config.Aimbot.Keybind == "MiddleButton" and input.UserInputType == Enum.UserInputType.MouseButton3 then
+        isAimbotKey = true
+    elseif Config.Aimbot.Keybind == "MouseButton4" and input.UserInputType == Enum.UserInputType.MouseButton4 then
+        isAimbotKey = true
+    elseif Config.Aimbot.Keybind == "MouseButton5" and input.UserInputType == Enum.UserInputType.MouseButton5 then
+        isAimbotKey = true
+    elseif input.KeyCode == Enum.KeyCode[Config.Aimbot.Keybind] then
+        isAimbotKey = true
+    end
+    
+    if isAimbotKey then
+        if Config.Aimbot.Mode == "Toggle" then
+            AimbotActive = not AimbotActive
+        elseif Config.Aimbot.Mode == "Hold" then
+            AimbotHolding = true
+        end
+    end
+    
+    -- Spectate Toggle
+    if input.KeyCode == Enum.KeyCode[Config.Spectate.Keybind] then
+        ToggleSpectate()
+    end
+    
+    -- Fly Toggle
+    if input.KeyCode == Enum.KeyCode[Config.Fly.Keybind] then
+        ToggleFly()
+    end
+    
+    -- Speed Toggle
+    if input.KeyCode == Enum.KeyCode[Config.Speed.Keybind] then
+        ToggleSpeed()
+    end
+    
+    -- Infinite Jump Toggle
+    if input.KeyCode == Enum.KeyCode[Config.InfJump.Keybind] then
+        ToggleInfJump()
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    
+    local isAimbotKey = false
+    if Config.Aimbot.Keybind == "LeftButton" and input.UserInputType == Enum.UserInputType.MouseButton1 then
+        isAimbotKey = true
+    elseif Config.Aimbot.Keybind == "RightButton" and input.UserInputType == Enum.UserInputType.MouseButton2 then
+        isAimbotKey = true
+    elseif Config.Aimbot.Keybind == "MiddleButton" and input.UserInputType == Enum.UserInputType.MouseButton3 then
+        isAimbotKey = true
+    elseif Config.Aimbot.Keybind == "MouseButton4" and input.UserInputType == Enum.UserInputType.MouseButton4 then
+        isAimbotKey = true
+    elseif Config.Aimbot.Keybind == "MouseButton5" and input.UserInputType == Enum.UserInputType.MouseButton5 then
+        isAimbotKey = true
+    elseif input.KeyCode == Enum.KeyCode[Config.Aimbot.Keybind] then
+        isAimbotKey = true
+    end
+    
+    if isAimbotKey and Config.Aimbot.Mode == "Hold" then
+        AimbotHolding = false
+    end
+end)
+
+-- Update loop
+local last = tick()
+RunService.RenderStepped:Connect(function()
+    local now = tick()
+    local delta = now - last
+    last = now
+
+    -- Update Aimbot every frame
+    UpdateAimbot()
+    
+    -- Update Fly every frame
+    UpdateFly()
+    
+    -- Update FOV Circle
+    UpdateFOVCircle()
+    
+    -- Update enhanced ESP
+    updateEnhancedESP()
+    
+    -- NEW: Update Hitbox Expander
+    updateHitboxExpander()
+
+    -- Update all ESP every frame
+    for _,plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            if not ESPContainers[plr] then createContainerForPlayer(plr) end
+            pcall(updateContainer, plr, delta)
+        end
+    end
+
+    -- Update colors every frame
+    for plr,cont in pairs(ESPContainers) do
+        if cont then
+            local isEnemy = true
+            if Config.TeamCheckESP and plr.Team and LocalPlayer.Team then
+                isEnemy = plr.Team ~= LocalPlayer.Team
+            end
+            local espColor = isEnemy and Config.EnemyColor or Config.TeamColor
+            
+            for _,ln in ipairs(cont.boxLines) do if ln then ln.Color = espColor end end
+            if cont.tracer then cont.tracer.Color = espColor end
+            for _,ln in ipairs(cont.skeletonLines) do if ln then ln.Color = espColor end end
+        end
+    end
+end)
+
+-- Ensure cleanup on script disable
+local function destroyAll()
+    for plr,_ in pairs(ESPContainers) do cleanupContainer(plr) end
+    if FOVCircle then FOVCircle:Remove() end
+    if Crosshair then 
+        Crosshair.horizontal:Remove()
+        Crosshair.vertical:Remove()
+    end
+    if FOVDisplay then FOVDisplay:Remove() end
+    if InfoDisplay then InfoDisplay:Remove() end
+    for _, line in ipairs(Box3DLines) do
+        if line then line:Remove() end
+    end
+    disableHitboxExpander()
+    if screenGui then screenGui:Destroy() end
+    StopSpectate()
+    DisableFly()
+    DisableSpeed()
+    DisableInfJump()
+end
+
+-- Bind to cleanup on leaving
+LocalPlayer.AncestryChanged:Connect(function()
+    if not LocalPlayer:IsDescendantOf(game) then
+        destroyAll()
+    end
+end)
+
+print("Spartan UI Loaded! Insert to toggle UI")
+print("Game: " .. GameInfo.Name)
+print("Username: " .. GameInfo.Username .. " (" .. GameInfo.DisplayName .. ")")
+print("Aimbot: " .. Config.Aimbot.Keybind .. " | Spectate: " .. Config.Spectate.Keybind .. " | Fly: " .. Config.Fly.Keybind .. " | Speed: " .. Config.Speed.Keybind .. " | Inf Jump: " .. Config.InfJump.Keybind)
